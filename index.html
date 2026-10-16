@@ -95,6 +95,7 @@
     .canvas-toggle {
       position: absolute; top: 1.5rem; right: 1.5rem;
       display: flex; gap: .5rem; z-index: 10;
+      flex-wrap: wrap; justify-content: flex-end;
     }
     .ctg-btn {
       font-family: 'JetBrains Mono', monospace;
@@ -202,6 +203,7 @@
       <div class="canvas-toggle">
         <button class="ctg-btn on" id="btn-billiard" onclick="setMode('billiard')">Lorentz Gas</button>
         <button class="ctg-btn" id="btn-rw" onclick="setMode('rw')">Lévy–Lorentz Gas</button>
+        <button class="ctg-btn" id="btn-iw" onclick="setMode('iw')">Internal-wave billiard</button>
       </div>
       <canvas id="heroCanvas"></canvas>
       <div class="canvas-label" id="canvas-label">Aperiodic Lorentz gas &mdash; elastic billiard trajectories</div>
@@ -353,12 +355,15 @@ function setMode(m) {
   mode = m;
   document.getElementById('btn-billiard').className = 'ctg-btn' + (m==='billiard'?' on':'');
   document.getElementById('btn-rw').className       = 'ctg-btn' + (m==='rw'?' on':'');
+  document.getElementById('btn-iw').className       = 'ctg-btn' + (m==='iw'?' on':'');
   document.getElementById('canvas-label').textContent = m==='billiard'
     ? 'Aperiodic Lorentz gas \u2014 elastic billiard trajectories'
+    : m==='iw'
+    ? 'Internal-wave billiard \u2014 trajectories in a trapezoid-like table'
     : 'L\u00e9vy\u2013Lorentz gas \u2014 random walk in a disordered medium';
   cancelAnimationFrame(animId);
   ctx.clearRect(0,0,canvas.width,canvas.height);
-  if (m==='billiard') runLorentzGas(); else runLevyLorentz();
+  if (m==='billiard') runLorentzGas(); else if (m==='iw') runInternalWave(); else runLevyLorentz();
 }
 
 function resize() {
@@ -368,7 +373,7 @@ function resize() {
 window.addEventListener('resize', () => {
   resize(); cancelAnimationFrame(animId);
   ctx.clearRect(0,0,canvas.width,canvas.height);
-  if (mode==='billiard') runLorentzGas(); else runLevyLorentz();
+  if (mode==='billiard') runLorentzGas(); else if (mode==='iw') runInternalWave(); else runLevyLorentz();
 });
 resize();
 
@@ -701,6 +706,225 @@ function runLevyLorentz() {
   ctx.fillStyle = '#1a1714';
   ctx.fillRect(0, 0, W, H);
   animId = requestAnimationFrame(step);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  INTERNAL-WAVE BILLIARD
+//  Rectangular trapezoid-like table T: bottom base 2L, left leg L,
+//  upper base of random length in [L,1.5L], right side replaced by a
+//  circular arc (bulging outward) of random radius r >= 1.5L with
+//  density f(r) = 1.5L/r^2.  Four trajectories start on the left leg
+//  with random angles in [-pi/5, pi/5].  Free flight inside T;
+//  reflections are "standard" except that the wall is pretended to be
+//  horizontal or vertical: the outgoing velocity is (vx,-vy) or (-vx,vy),
+//  whichever points back into the table.  Each trajectory is stopped
+//  after N_REFL (= 60) reflections and replaced by a fresh one.
+// ═══════════════════════════════════════════════════════════════
+function runInternalWave() {
+  const W = canvas.width, H = canvas.height;
+
+  const N_REFL  = 60;            // reflections per trajectory
+  const THETA_M = Math.PI / 5;   // max initial angle w.r.t. horizontal
+  const NUM     = 4;
+
+  // ── Random table, lengths in units of L ──
+  const topLen = 1 + 0.5 * Math.random();      // upper base, uniform in [L, 1.5L]
+  const rad    = 1.5 / (1 - Math.random());    // r = 1.5L/U, U uniform in (0,1]  =>  pdf 1.5L/r^2 on [1.5L, inf)
+  const STRAIGHT = rad > 1e3;                  // sagitta < 0.1 px: indistinguishable from a segment
+
+  // Bounding box (unit coords, y up) to pick the largest L that fits.
+  // The arc stays inside 0 <= y <= 1; only its right extent can exceed 2.
+  let maxX = 2;
+  if (!STRAIGHT) {
+    const ddx = topLen - 2, ddy = 1, cc = Math.hypot(ddx, ddy);
+    const nx = -ddy / cc, ny = ddx / cc;                       // unit normal, towards table interior
+    const hh = Math.sqrt(rad*rad - cc*cc/4);
+    const mx = (2 + topLen) / 2, my = 0.5;
+    const cx = mx + hh*nx, cy = my + hh*ny;
+    const qx = cx + rad, qy = cy;                              // rightmost point of the full circle
+    if ((qx - mx)*nx + (qy - my)*ny <= 0) maxX = Math.max(maxX, qx);   // lies on the arc
+  }
+  const marginX = Math.max(24, W * 0.06);
+  const s  = Math.max(40, Math.min((W - 2*marginX) / maxX, H * 0.7));  // s = L in pixels
+  const X0 = (W - maxX*s) / 2;          // x of left leg
+  const B  = H/2 + s/2;                 // y of bottom base (canvas y points down)
+  const YT = B - s;                     // y of upper base
+  const XR = X0 + 2*s;                  // bottom-right corner
+  const XT = X0 + topLen*s;             // top-right corner
+
+  // Slanted/curved side: from P1=(XR,B) to P2=(XT,YT)
+  const chx = XT - XR, chy = YT - B, chord = Math.hypot(chx, chy);
+  const ux = chx/chord, uy = chy/chord;
+  let inx = -uy, iny = ux;                                       // unit normal to chord ...
+  if ((X0 - (XR+XT)/2)*inx + (B - (B+YT)/2)*iny < 0) { inx = -inx; iny = -iny; }  // ... towards interior
+  const Mx = (XR + XT)/2, My = (B + YT)/2;
+  const R  = rad * s;
+  const hC = STRAIGHT ? 0 : Math.sqrt(R*R - chord*chord/4);
+  const Cx = Mx + hC*inx, Cy = My + hC*iny;                      // circle centre (interior side)
+
+  const LEFT = 1, BOT = 2, TOP = 3, SIDE = 4;
+  const EPS = 1e-7, TOL = 1e-6 * s;
+
+  // ── Table outline (drawn like the Lorentz-gas scatterers) ──
+  const tablePath = new Path2D();
+  tablePath.moveTo(X0, B);
+  tablePath.lineTo(XR, B);
+  if (STRAIGHT) {
+    tablePath.lineTo(XT, YT);
+  } else {
+    const a1 = Math.atan2(B - Cy, XR - Cx), a2 = Math.atan2(YT - Cy, XT - Cx);
+    let da = a2 - a1;
+    while (da >  Math.PI) da -= 2*Math.PI;
+    while (da < -Math.PI) da += 2*Math.PI;
+    const K = 96;
+    for (let k = 1; k <= K; k++) {
+      const a = a1 + da*k/K;
+      tablePath.lineTo(Cx + R*Math.cos(a), Cy + R*Math.sin(a));
+    }
+  }
+  tablePath.lineTo(X0, YT);
+  tablePath.closePath();
+
+  // ── Particle colors and speed ──
+  const COLS = [
+    [184, 52,  24],   // terracotta
+    [ 42, 95, 168],   // blue
+    [190,160,  70],   // gold
+    [ 80,170, 120],   // teal
+  ];
+  const SPEED = Math.max(3.9, s * 0.025);
+  const TRAIL = Math.round(Math.min(450, Math.max(120, 10 * s / SPEED)));   // trail ~ 10 L long
+
+  // ── First boundary hit along the ray p + t d (|d| = 1), ignoring wall `skip` ──
+  function nearestHit(px, py, dx, dy, skip) {
+    let best = null, bt = Infinity;
+    function consider(t, wall, nx, ny) {
+      if (t > EPS && t < bt) { bt = t; best = { t, wall, nx, ny }; }
+    }
+    if (skip !== LEFT && dx < 0) {
+      const t = (X0 - px) / dx, y = py + t*dy;
+      if (y >= YT - TOL && y <= B + TOL) consider(t, LEFT, -1, 0);
+    }
+    if (skip !== BOT && dy > 0) {
+      const t = (B - py) / dy, x = px + t*dx;
+      if (x >= X0 - TOL && x <= XR + TOL) consider(t, BOT, 0, 1);
+    }
+    if (skip !== TOP && dy < 0) {
+      const t = (YT - py) / dy, x = px + t*dx;
+      if (x >= X0 - TOL && x <= XT + TOL) consider(t, TOP, 0, -1);
+    }
+    // A flat side cannot be hit twice in a row, but a circular arc can (short chords when grazing)
+    if (!STRAIGHT || skip !== SIDE) {
+      if (STRAIGHT) {
+        const onx = -inx, ony = -iny;                            // outward normal
+        const dn = dx*onx + dy*ony;
+        if (dn > 0) {
+          const t = ((XR - px)*onx + (B - py)*ony) / dn;
+          const u = (px + t*dx - XR)*ux + (py + t*dy - B)*uy;
+          if (u >= -TOL && u <= chord + TOL) consider(t, SIDE, onx, ony);
+        }
+      } else {
+        const wx = px - Cx, wy = py - Cy;
+        const b = wx*dx + wy*dy, disc = b*b - (wx*wx + wy*wy - R*R);
+        if (disc > 0) {
+          const sq = Math.sqrt(disc);
+          for (let k = 0; k < 2; k++) {
+            const t = k ? -b + sq : -b - sq;
+            if (t <= EPS) continue;
+            const qx = px + t*dx, qy = py + t*dy;
+            // keep only points on the arc (far side of the chord from the centre)
+            if ((qx - Mx)*inx + (qy - My)*iny <= TOL) consider(t, SIDE, (qx - Cx)/R, (qy - Cy)/R);
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  // ── Internal-wave reflection: pretend the wall is horizontal or vertical ──
+  // Candidates (vx,-vy) and (-vx,vy) are opposite vectors; exactly one points inward.
+  function reflectIW(p, nx, ny) {
+    const vx = p.dx, vy = p.dy;
+    if (-vx*nx + vy*ny < 0) { p.dx = -vx; p.dy = vy; }
+    else                    { p.dx = vx;  p.dy = -vy; }
+  }
+
+  function newParticle(id) {
+    const th = (Math.random()*2 - 1) * THETA_M;
+    const y  = B - s*Math.random();                              // random point on the left leg
+    const [r, g, b] = COLS[id % COLS.length];
+    return { x: X0, y, dx: Math.cos(th), dy: -Math.sin(th),
+             trail: [{ x: X0, y }], last: LEFT, refl: 0, done: false, r, g, b };
+  }
+
+  // Move a particle a distance `dist` along its billiard path (any number of reflections)
+  function advance(p, dist) {
+    for (let guard = 0; guard < 64 && dist > 1e-9; guard++) {
+      const h = nearestHit(p.x, p.y, p.dx, p.dy, p.last);
+      if (!h) { p.done = true; return; }                         // numerical safety net
+      if (h.t > dist) { p.x += p.dx*dist; p.y += p.dy*dist; return; }
+      p.x += p.dx*h.t; p.y += p.dy*h.t; dist -= h.t;
+      reflectIW(p, h.nx, h.ny);
+      p.last = h.wall; p.refl++;
+      p.trail.push({ x: p.x, y: p.y });                          // sharp corner in the trail
+      if (p.refl >= N_REFL) { p.done = true; return; }
+    }
+  }
+
+  let particles = Array.from({ length: NUM }, (_, i) => newParticle(i));
+
+  function step() {
+    // Fade background — creates the luminous trail
+    ctx.fillStyle = 'rgba(26,23,20,0.16)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    ctx.fill(tablePath);
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 1;
+    ctx.stroke(tablePath);
+
+    for (let pi = 0; pi < particles.length; pi++) {
+      const p = particles[pi];
+      advance(p, SPEED);
+
+      p.trail.push({ x: p.x, y: p.y });
+      if (p.trail.length > TRAIL) p.trail.splice(0, p.trail.length - TRAIL);
+
+      // Draw trail with fading opacity
+      const tlen = p.trail.length;
+      if (tlen > 1) {
+        for (let i = 1; i < tlen; i++) {
+          const a = i / tlen;
+          ctx.beginPath();
+          ctx.moveTo(p.trail[i-1].x, p.trail[i-1].y);
+          ctx.lineTo(p.trail[i].x,   p.trail[i].y);
+          ctx.strokeStyle = `rgba(${p.r},${p.g},${p.b},${a*0.72})`;
+          ctx.lineWidth = 0.9 + a * 0.7;
+          ctx.stroke();
+        }
+      }
+
+      // Glowing head
+      const grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 8);
+      grd.addColorStop(0, `rgba(${p.r},${p.g},${p.b},1)`);
+      grd.addColorStop(1, `rgba(${p.r},${p.g},${p.b},0)`);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI*2);
+      ctx.fillStyle = grd; ctx.fill();
+
+      ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI*2);
+      ctx.fillStyle = `rgb(${p.r},${p.g},${p.b})`; ctx.fill();
+
+      // N reflections reached: end this trajectory, start a new one
+      if (p.done) particles[pi] = newParticle(pi);
+    }
+
+    animId = requestAnimationFrame(step);
+  }
+
+  ctx.fillStyle = '#1a1714';
+  ctx.fillRect(0, 0, W, H);
+  step();
 }
 
 runLorentzGas();
